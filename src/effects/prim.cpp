@@ -6,9 +6,8 @@
 #include <ArduinoJson.h>
 #include <time.h>
 
-#include <HTTPClient.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include "../tls13.h"
 
 namespace {
 
@@ -42,14 +41,15 @@ time_t parseIsoUtc(const char* iso) {
     return t;
 }
 
-int getNextRerEMinutes(const char* jsonPayload, const char* targetDestinationSubstring) {
-    JsonDocument filter;
+// Renvoie l'heure (epoch) du prochain départ vers la destination, 0 si aucun
+time_t getNextRerEDeparture(const char* jsonPayload, const char* targetDestinationSubstring) {
     JsonDocument doc;
     if (deserializeJson(doc, jsonPayload) != DeserializationError::Ok) {
-        return -1;
+        return 0;
     }
 
     time_t now = time(nullptr);
+    time_t bestDep = 0;
     long bestDiffSec = LONG_MAX;
 
     JsonArray visits = doc["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"][0]["MonitoredStopVisit"];
@@ -67,50 +67,64 @@ int getNextRerEMinutes(const char* jsonPayload, const char* targetDestinationSub
         long diff = (long)difftime(depTime, now);
         if (diff >= 0 && diff < bestDiffSec) {
             bestDiffSec = diff;
+            bestDep = depTime;
         }
     }
 
-    if (bestDiffSec == LONG_MAX) return -1;
-    return (int)(bestDiffSec / 60);
+    return bestDep;
 }
 
 static const char* STOP_AREA_ROSA_PARKS = "STIF:StopArea:SP:58498:";
+// Sens Nanterre-La-Folie
 static const char* TARGET_DESTINATION = "Nanterre-La-Folie";
 
 // Exécute la requête GET et renvoie le corps JSON (chaîne vide en cas d'erreur)
+// PRIM n'accepte que le TLS 1.3 : on passe par notre client wolfSSL (Tls13)
+// et une requête HTTP/1.0 écrite à la main (pas de réponse "chunked").
 String fetchRosaParksJson() {
     if (WiFi.status() != WL_CONNECTED) {
         return "";
     }
 
-    WiFiClientSecure client;
-    // Pratique en prototypage pour éviter les erreurs de certificat ;
-    // remplaçable par client.setCACert(...) en production
-    client.setInsecure();
-
-    HTTPClient http;
-    http.setTimeout(8000);
-
-    String url = "https://prim.iledefrance-mobilites.fr/marketplace/stop-monitoring?MonitoringRef=";
-    url += STOP_AREA_ROSA_PARKS;
-
-    if (!http.begin(client, url)) {
+    static const char* HOTE = "prim.iledefrance-mobilites.fr";
+    Tls13 tls;
+    if (!tls.ouvrir(HOTE)) {
         return "";
     }
 
-    http.addHeader("accept", "application/json");
-    http.addHeader("apikey", PRIM_TOKEN);
+    tls.print("GET /marketplace/stop-monitoring?MonitoringRef=");
+    tls.print(STOP_AREA_ROSA_PARKS);
+    tls.print(" HTTP/1.0\r\nHost: ");
+    tls.print(HOTE);
+    tls.print("\r\nAccept: application/json\r\napikey: ");
+    tls.print(PRIM_TOKEN);
+    tls.print("\r\nConnection: close\r\n\r\n");
 
-    const int httpCode = http.GET();
-    String payload;
-
-    if (httpCode == HTTP_CODE_OK) {
-        payload = http.getString();
-    } else {
-        Serial.printf("[PRIM] HTTP error: %d\n", httpCode);
+    // Ligne de statut : "HTTP/1.0 200 OK"
+    tls.setTimeout(10000);
+    String status = tls.readStringUntil('\n');
+    if (status.indexOf(" 200") < 0) {
+        Serial.printf("[PRIM] HTTP error: %s\n", status.c_str());
+        tls.fermer();
+        return "";
     }
-    http.end();
 
+    // Saute les en-têtes (ligne vide), puis lit le corps jusqu'à la fermeture
+    while (true) {
+        String ligne = tls.readStringUntil('\n');
+        if (ligne.length() == 0 || ligne == "\r") break;
+    }
+
+    String payload;
+    payload.reserve(16384);
+    uint32_t dernier = millis();
+    while (millis() - dernier < 10000) {
+        const int c = tls.read();
+        if (c < 0) break;
+        payload += (char)c;
+        dernier = millis();
+    }
+    tls.fermer();
     return payload;
 }
 
@@ -118,7 +132,7 @@ bool timeSynced = false;
 bool initialFetchDone = false;
 uint32_t lastSyncAttempt = 0;
 uint32_t lastPollMs = 0;
-int nextMinutes = -1;
+time_t nextDeparture = 0;
 
 constexpr uint32_t POLL_INTERVAL_MS = 45000UL;
 
@@ -126,7 +140,7 @@ void refreshRerE() {
     if (!timeSynced) return;
     String payload = fetchRosaParksJson();
     if (payload.length() > 0) {
-        nextMinutes = getNextRerEMinutes(payload.c_str(), TARGET_DESTINATION);
+        nextDeparture = getNextRerEDeparture(payload.c_str(), TARGET_DESTINATION);
         initialFetchDone = true;
     }
 }
@@ -134,7 +148,7 @@ void refreshRerE() {
 void begin() {
     timeSynced = false;
     initialFetchDone = false;
-    nextMinutes = -1;
+    nextDeparture = 0;
     lastSyncAttempt = millis();
     lastPollMs = 0;
 
@@ -166,27 +180,27 @@ void update(uint32_t frame) {
         refreshRerE();
     }
 
-    if (nextMinutes < 0) {
+    if (nextDeparture <= 0) {
         text::drawString("--", 1, 2, CRGB::Orange, CRGB::Black, fonts::FULL_3X5);
     } else {
-        char buf[4];
-        const int shownMin = (nextMinutes > 99) ? 99 : nextMinutes;
-        snprintf(buf, sizeof(buf), "%02d", shownMin);
+        // Heure locale du prochain départ, affichée sur 2 lignes : HH puis MM
+        struct tm dep;
+        localtime_r(&nextDeparture, &dep);
+        char hh[4], mm[4];
+        snprintf(hh, sizeof(hh), "%02d", dep.tm_hour);
+        snprintf(mm, sizeof(mm), "%02d", dep.tm_min);
 
-        // Couleur selon l'imminence du départ (rouge/orange <= 3 min, cyan/vert sinon)
+        // Couleur selon l'imminence du départ (rouge <= 2 min, orange <= 5 min)
+        const long diffMin = (long)difftime(nextDeparture, time(nullptr)) / 60;
         CRGB fg = CRGB::Aqua;
-        if (shownMin <= 2) {
+        if (diffMin <= 2) {
             fg = CRGB::Red;
-        } else if (shownMin <= 5) {
+        } else if (diffMin <= 5) {
             fg = CRGB::Orange;
         }
 
-        text::drawString(buf, 1, 2, fg, CRGB::Black, fonts::BIG_DIGITS_3X5);
-
-        // Petit point indicateur en bas à droite si le train est imminent (<= 1 min)
-        if (shownMin <= 1 && ((frame / 15) % 2 == 0)) {
-            leds[XY(8, 9)] = CRGB::Red;
-        }
+        text::drawString(hh, 1, 0, fg, CRGB::Black, fonts::BIG_DIGITS_3X5);
+        text::drawString(mm, 1, 5, fg, CRGB::Black, fonts::BIG_DIGITS_3X5);
     }
 
     FastLED.show();
