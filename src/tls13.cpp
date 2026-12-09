@@ -33,11 +33,15 @@ int envoyer(WOLFSSL*, char* donnees, int taille, void* ctx) {
 
 bool Tls13::ouvrir(const char* hote, uint16_t port) {
     fermer();
+    echec = AUCUN;
 
     if (!contexte) {
         wolfSSL_Init();
         contexte = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
-        if (!contexte) return false;
+        if (!contexte) {
+            echec = MEMOIRE;
+            return false;
+        }
         wolfSSL_CTX_set_verify(contexte, WOLFSSL_VERIFY_NONE, nullptr);
         wolfSSL_SetIORecv(contexte, recevoir);
         wolfSSL_SetIOSend(contexte, envoyer);
@@ -45,11 +49,14 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
 
     if (!socket.connect(hote, port, DELAI_MS)) {
         Serial.printf("[TLS] %s : connexion TCP impossible\n", hote);
+        echec = TCP;
         return false;
     }
 
     ssl = wolfSSL_new(contexte);
     if (!ssl) {
+        Serial.println("[TLS] mémoire insuffisante (wolfSSL_new)");
+        echec = MEMOIRE;
         socket.stop();
         return false;
     }
@@ -62,6 +69,7 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
         wolfSSL_ERR_error_string_n(wolfSSL_get_error(ssl, 0), erreur, sizeof(erreur));
         Serial.printf("[TLS] %s : échec de la négociation (%s)\n", hote, erreur);
         fermer();
+        echec = NEGOCIATION;
         return false;
     }
     return true;
