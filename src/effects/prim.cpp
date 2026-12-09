@@ -68,15 +68,29 @@ uint8_t errCode = ERR_NONE;
 // Heure (epoch) du prochain départ vers la destination. Renvoie 0 et positionne
 // errCode si aucun départ exploitable.
 time_t getNextRerEDeparture(const char* jsonPayload, const char* targetDestinationSubstring) {
+    // La réponse SIRI est imbriquée sur 11 niveaux : la limite par défaut
+    // d'ArduinoJson (10) la rejette avec "TooDeep". On la relève, et on filtre
+    // pour ne garder que les champs utiles (économie de mémoire).
+    JsonDocument filter;
+    JsonObject f = filter["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"][0].to<JsonObject>();
+    f["Status"] = true;
+    JsonObject fv = f["MonitoredStopVisit"][0].to<JsonObject>()["MonitoredVehicleJourney"].to<JsonObject>();
+    fv["DestinationName"][0]["value"] = true;
+    fv["MonitoredCall"]["ExpectedDepartureTime"] = true;
+    fv["MonitoredCall"]["AimedDepartureTime"] = true;
+
     JsonDocument doc;
-    const DeserializationError err = deserializeJson(doc, jsonPayload);
+    const DeserializationError err = deserializeJson(
+        doc, jsonPayload, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(20));
     if (err == DeserializationError::NoMemory) {
         Serial.println("[PRIM] JSON : mémoire insuffisante");
         errCode = ERR_JSON_MEM;
         return 0;
     }
     if (err != DeserializationError::Ok) {
-        Serial.printf("[PRIM] JSON illisible : %s\n", err.c_str());
+        Serial.printf("[PRIM] JSON illisible : %s (%u octets, fin : %s)\n", err.c_str(),
+                      (unsigned)strlen(jsonPayload),
+                      strlen(jsonPayload) > 40 ? jsonPayload + strlen(jsonPayload) - 40 : jsonPayload);
         errCode = ERR_JSON;
         return 0;
     }
@@ -203,22 +217,29 @@ String fetchRosaParksJson() {
         return "";
     }
 
-    // Saute les en-têtes (ligne vide), puis lit le corps jusqu'à la fermeture
-    while (true) {
-        String ligne = tls.readStringUntil('\n');
-        if (ligne.length() == 0 || ligne == "\r") break;
-    }
-
-    String payload;
-    payload.reserve(16384);
+    // Lit tout le reste (en-têtes + corps) jusqu'à la fermeture, puis coupe au
+    // séparateur "\r\n\r\n". Plus robuste qu'une lecture ligne par ligne.
+    String brut;
+    brut.reserve(16384);
     uint32_t dernier = millis();
-    while (millis() - dernier < 10000) {
+    while (millis() - dernier < 10000 && brut.length() < 150000) {
         const int c = tls.read();
         if (c < 0) break;
-        payload += (char)c;
+        brut += (char)c;
         dernier = millis();
     }
     tls.fermer();
+
+    String payload;
+    const int sep = brut.indexOf("\r\n\r\n");
+    if (sep >= 0) {
+        payload = brut.substring(sep + 4);
+    } else {
+        const int accolade = brut.indexOf('{');
+        if (accolade >= 0) payload = brut.substring(accolade);
+    }
+    Serial.printf("[PRIM] reçu %u octets (corps %u) ; début : %.60s\n",
+                  (unsigned)brut.length(), (unsigned)payload.length(), payload.c_str());
     if (payload.length() == 0) {
         Serial.println("[PRIM] corps de réponse vide");
         errCode = ERR_VIDE;
