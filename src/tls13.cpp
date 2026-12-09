@@ -88,11 +88,20 @@ void Tls13::fermer() {
 // Déchiffre le paquet suivant dans le tampon (attend jusqu'à DELAI_MS)
 bool Tls13::remplir() {
     if (!ssl) return false;
-    const int n = wolfSSL_read(ssl, tampon, sizeof(tampon));
-    if (n <= 0) return false;
-    debut = 0;
-    fin = n;
-    return true;
+    // En TLS 1.3 le serveur envoie des messages post-négociation (tickets de
+    // session) : wolfSSL_read peut les consommer et renvoyer WANT_READ sans
+    // données applicatives. Ce n'est pas une fin de flux : on réessaie.
+    for (int essai = 0; essai < 20; essai++) {
+        const int n = wolfSSL_read(ssl, tampon, sizeof(tampon));
+        if (n > 0) {
+            debut = 0;
+            fin = n;
+            return true;
+        }
+        const int err = wolfSSL_get_error(ssl, n);
+        if (err != WOLFSSL_ERROR_WANT_READ && err != WOLFSSL_ERROR_WANT_WRITE) return false;
+    }
+    return false;
 }
 
 int Tls13::available() {
