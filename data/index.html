@@ -24,8 +24,11 @@
       <button class="card" data-category="game">
         <span class="icon">🎮</span><span class="name">Jeux</span>
       </button>
-      <button class="card wide" id="open-live">
+      <button class="card" id="open-live">
         <span class="icon">📺</span><span class="name">Direct</span>
+      </button>
+      <button class="card" id="open-spectrum">
+        <span class="icon">🌈</span><span class="name">Spectrum</span>
       </button>
     </div>
 
@@ -40,9 +43,9 @@
     <h3 id="list-title"></h3>
     <div id="cards" class="grid"></div>
 
-    <div class="slider" id="speed-box">
-      <label for="speed">Vitesse : <span id="speed-val"></span> ms</label>
-      <input type="range" id="speed" min="10" max="500">
+    <div class="slider" id="fps-box">
+      <label for="fps">FPS : <span id="fps-val"></span> </label>
+      <input type="range" id="fps" min="2" max="100">
     </div>
 
     <button class="back">← Retour</button>
@@ -55,13 +58,6 @@
 
     <div id="snake-zone" class="pad">
       <span>Glisse ton doigt (▲ ▼ ◀ ▶)<br><small>ou flèches du clavier</small></span>
-    </div>
-
-    <div class="dpad">
-      <button data-dir="u" class="up">▲</button>
-      <button data-dir="l" class="left">◀</button>
-      <button data-dir="r" class="right">▶</button>
-      <button data-dir="d" class="down">▼</button>
     </div>
 
     <button class="back">← Retour</button>
@@ -168,6 +164,23 @@
     <div id="preview" class="matrix" title="Aperçu de la matrice"></div>
 
     <button class="back">← Quitter le direct</button>
+  </section>
+
+  <!-- ===================== SPECTRUM ===================== -->
+  <section id="view-spectrum" class="view" hidden>
+    <h3>🌈 Spectrum</h3>
+    <p id="spectrum-status" class="hint">En attente du micro…</p>
+
+    <div class="grid" id="spectrum-modes">
+      <button class="card active" data-spec-mode="spec">
+        <span class="icon">🌊</span><span class="name">Spectrogramme</span>
+      </button>
+      <button class="card" data-spec-mode="bars">
+        <span class="icon">📊</span><span class="name">Barres</span>
+      </button>
+    </div>
+
+    <button class="back">← Retour</button>
   </section>
 
 </main>

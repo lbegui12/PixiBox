@@ -1,5 +1,6 @@
 #include "pong.h"
 #include "../matrix.h"
+#include "../text.h"
 
 namespace pong {
 namespace {
@@ -35,7 +36,7 @@ struct Player {
 };
 
 Player players[2];
-const CRGB COLORS[2] = {CRGB(CRGB::Blue), CRGB(CRGB::Green)};
+const CRGB COLORS[2] = {CRGB(CRGB::Blue), CRGB(CRGB::Red)};
 
 float ballX, ballY, speedX, speedY;
 State state;
@@ -154,10 +155,17 @@ void renderPoint(uint32_t elapsed) {
   } else {
     // Affichage du score : un point par manche gagnée
     drawPaddles();
-    for (uint8_t i = 0; i < players[TOP].score && i < MATRIX_W; i++)
-      setPixel(i, MATRIX_H / 2 - 2, COLORS[TOP]);
-    for (uint8_t i = 0; i < players[BOTTOM].score && i < MATRIX_W; i++)
-      setPixel(i, MATRIX_H / 2 + 1, COLORS[BOTTOM]);
+
+    
+    char c = static_cast<char>('0' + players[TOP].score);
+    text::drawChar(c, 0, 3, COLORS[TOP], CRGB::Black, fonts::BIG_DIGITS_3X5);
+
+    text::drawChar(':', 4, 3, CRGB::White, CRGB::Black, fonts::BIG_DIGITS_3X5);
+
+    c = static_cast<char>('0' + players[BOTTOM].score);
+    text::drawChar(c, 6, 3, COLORS[BOTTOM], CRGB::Black, fonts::BIG_DIGITS_3X5);
+    
+    
   }
   FastLED.show();
 }

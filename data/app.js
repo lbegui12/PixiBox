@@ -43,7 +43,7 @@ function toast(message) {
 //  WebSocket
 // ======================================================================
 
-const state = { list: [], anim: -1, live: false, speed: 50, bright: 100 };
+const state = { list: [], anim: -1, live: false, fps: 60, bright: 100 };
 let ws = null;
 let retries = 0;
 
@@ -82,6 +82,11 @@ function onReconnected() {
     liveConfirmed = false;
     send('live on');
     sendFrame();
+  }
+  if (view === 'spectrum') {
+    send('spectrum on');
+    send(`spectrum mode ${spectrumMode}`);
+    if (!audioTimer) startAudio();
   }
 }
 
@@ -143,7 +148,7 @@ function showHome() {
 function showList(type) {
   category = type;
   $('list-title').textContent = type === 'game' ? 'Jeux' : 'Animations';
-  $('speed-box').hidden = type === 'game';
+  $('fps-box').hidden = type === 'game';
   renderCards();
   show('list');
 }
@@ -191,6 +196,7 @@ function selectAnimation(anim) {
 function goBack() {
   if (view === 'pong') send('pong leave');
   if (view === 'live') stopLive();
+  if (view === 'spectrum') stopSpectrum();
 
   if (GAME_VIEWS.includes(view)) showList('game');
   else showHome();
@@ -202,10 +208,10 @@ function onStateChanged() {
   // Ne pas faire sauter un curseur que l'utilisateur est en train de bouger
   if (Date.now() - lastLocalSlider > 800) {
     $('bright').value = state.bright;
-    $('speed').value = state.speed;
+    $('fps').value = state.fps;
   }
   $('bright-val').textContent = Math.round((state.bright / 255) * 100) + ' %';
-  $('speed-val').textContent = $('speed').value;
+  $('fps-val').textContent = $('fps').value;
   highlightActiveCard();
 
   // Quelqu'un d'autre a changé d'animation pendant qu'on jouait
@@ -232,7 +238,7 @@ function onStateChanged() {
 // ======================================================================
 
 const sendBrightness = throttle((v) => send(`bright ${v}`), 60);
-const sendSpeed = throttle((v) => send(`speed ${v}`), 60);
+const sendFps = throttle((v) => send(`fps ${v}`), 60);
 
 $('bright').addEventListener('input', (e) => {
   lastLocalSlider = Date.now();
@@ -240,10 +246,10 @@ $('bright').addEventListener('input', (e) => {
   sendBrightness(e.target.value);
 });
 
-$('speed').addEventListener('input', (e) => {
+$('fps').addEventListener('input', (e) => {
   lastLocalSlider = Date.now();
-  $('speed-val').textContent = e.target.value;
-  sendSpeed(e.target.value);
+  $('fps-val').textContent = e.target.value;
+  sendFps(e.target.value);
 });
 
 // ======================================================================
@@ -281,9 +287,6 @@ function snakeDir(dir) { send(`snake ${dir}`); }
   zone.addEventListener('pointerup', end);
   zone.addEventListener('pointercancel', end);
 
-  for (const button of document.querySelectorAll('.dpad button')) {
-    button.addEventListener('click', () => snakeDir(button.dataset.dir));
-  }
 })();
 
 // ======================================================================
@@ -479,6 +482,96 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ======================================================================
+//  Sound Spectrum
+// ======================================================================
+
+const fftSize = 128;  // doit être une puissance de 2
+
+let audioContext = null;
+let analyser = null;
+let audioStream = null;
+let audioTimer = null;
+
+let spectrumMode = 'spec'; // 'spec' (spectrogramme) ou 'bars' (barres)
+
+function setSpectrumMode(mode) {
+  if (mode !== 'spec' && mode !== 'bars') return;
+  spectrumMode = mode;
+  for (const card of document.querySelectorAll('[data-spec-mode]')) {
+    card.classList.toggle('active', card.dataset.specMode === mode);
+  }
+  send(`spectrum mode ${mode}`);
+}
+
+async function startAudio() {
+  stopAudio();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+
+  try {
+    audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  } catch (err) {
+    console.error('Erreur micro :', err);
+    if ($('spectrum-status')) $('spectrum-status').textContent = 'Micro refusé ou indisponible.';
+    toast("Impossible d'accéder au micro.");
+    return;
+  }
+
+  if (view !== 'spectrum') {  // l'utilisateur est parti pendant la demande de permission
+    stopAudio();
+    return;
+  }
+
+  audioContext = new AudioContext();
+  if (audioContext.state === 'suspended') {
+    await audioContext.resume();
+  }
+  const source = audioContext.createMediaStreamSource(audioStream);
+  analyser = audioContext.createAnalyser();
+  analyser.fftSize = fftSize;
+  analyser.smoothingTimeConstant = 0.45; 
+  source.connect(analyser);
+
+  if ($('spectrum-status')) $('spectrum-status').textContent = 'Capture micro active…';
+
+  const dataArray = new Uint8Array(analyser.frequencyBinCount); // half of fftSize
+  audioTimer = setInterval(() => {
+    analyser.getByteFrequencyData(dataArray);
+    sendfftBins(dataArray);
+  }, 33); // ~30 fois par seconde
+}
+
+function sendfftBins(dataArray) {
+  if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 1024) {
+    ws.send(dataArray);
+  }
+}
+
+function stopAudio() {
+  clearInterval(audioTimer);
+  audioTimer = null;
+  if (audioStream) audioStream.getTracks().forEach((track) => track.stop());
+  audioStream = null;
+  if (audioContext) audioContext.close();
+  audioContext = null;
+  analyser = null;
+}
+
+function startSpectrum() {
+  show('spectrum');
+  if ($('spectrum-status')) $('spectrum-status').textContent = 'Connexion au micro…';
+  send('spectrum on');
+  send(`spectrum mode ${spectrumMode}`);
+  startAudio();
+}
+
+function stopSpectrum(notify = true) {
+  stopAudio()
+  if (notify) send('spectrum off');
+}
+
+
+
+// ======================================================================
 //  Direct : caméra / dessin / image
 // ======================================================================
 
@@ -548,6 +641,9 @@ function captureSource(source, sourceW, sourceH, mirror) {
   renderPreview();
 }
 
+
+
+
 function startLive() {
   show('live');
   liveConfirmed = false;
@@ -578,10 +674,13 @@ for (const button of document.querySelectorAll('.tabs button')) {
   button.addEventListener('click', () => selectTab(button.dataset.tab));
 }
 
+
 // --- Caméra ---
 let cameraStream = null;
 let cameraTimer = null;
 let facingMode = 'environment';
+
+
 
 async function startCamera() {
   stopCamera();
@@ -715,15 +814,27 @@ $('image-file').addEventListener('change', (e) => {
 for (const card of document.querySelectorAll('[data-category]')) {
   card.addEventListener('click', () => showList(card.dataset.category));
 }
+
+for (const card of document.querySelectorAll('[data-spec-mode]')) {
+  card.addEventListener('click', () => setSpectrumMode(card.dataset.specMode));
+}
+
 $('open-live').addEventListener('click', startLive);
 for (const button of document.querySelectorAll('button.back')) {
   button.addEventListener('click', goBack);
 }
 
+$('open-spectrum').addEventListener('click', startSpectrum);
+
 // Le téléphone se met en veille / change d'onglet : on coupe la caméra
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopCamera();
-  else if (view === 'live' && tab === 'camera') startCamera();
+  if (document.hidden) {
+    stopCamera();
+    if (view === 'spectrum') stopAudio();
+  } else {
+    if (view === 'live' && tab === 'camera') startCamera();
+    if (view === 'spectrum') startAudio();
+  }
 });
 
 renderPreview();

@@ -41,7 +41,9 @@ bool connectStation() {
   WiFi.setHostname(HOSTNAME);  // avant WiFi.mode() sinon ignoré sur certains cores
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  uint8_t bssid[6] = {0xA8, 0x6A, 0xBB, 0x66, 0x21, 0xA0};
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD, 1, bssid);
+  // WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.printf("[wifi] connexion à \"%s\"", WIFI_SSID);
   const uint32_t start = millis();

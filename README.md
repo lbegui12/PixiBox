@@ -369,7 +369,7 @@ Port **81**. La description complète est en tête de `src/web.h`.
 | Message | Effet |
 |---|---|
 | `set <index>` | choisir une animation |
-| `speed <ms>` / `bright <0-255>` | vitesse des effets / luminosité |
+| `fps <1-150>` / `bright <0-255>` | vitesse des effets / luminosité |
 | `snake <u\|d\|l\|r>` | direction du serpent |
 | `pong join` / `pong leave` | prendre / libérer une raquette |
 | `pong pos <0-1000>` / `pong nudge <-1\|1>` | position de la raquette |

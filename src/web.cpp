@@ -11,6 +11,7 @@
 #include "games/pong.h"
 #include "games/snake.h"
 #include "live.h"
+#include "spectrum.h"
 
 namespace web {
 namespace {
@@ -20,6 +21,8 @@ WebSocketsServer ws(WS_PORT);
 
 bool fsMounted = false;
 int liveOwner = -1;  // client qui a lancé le mode Direct
+int spectrumOwner = -1;
+bool spectrumUseBars = false;
 
 // Les changements d'état sont envoyés au plus toutes les 100 ms à tout le monde
 constexpr uint16_t BROADCAST_INTERVAL_MS = 100;
@@ -99,9 +102,9 @@ String listJson() {
 
 String stateJson() {
   char buf[96];
-  snprintf(buf, sizeof(buf), "{\"t\":\"state\",\"anim\":%d,\"live\":%s,\"speed\":%u,\"bright\":%u}",
+  snprintf(buf, sizeof(buf), "{\"t\":\"state\",\"anim\":%d,\"live\":%s,\"fps\":%u,\"bright\":%u}",
            animator::current(), animator::isLive() ? "true" : "false",
-           animator::speed(), animator::brightness());
+           animator::fps(), animator::brightness());
   return buf;
 }
 
@@ -155,8 +158,8 @@ void handleCommand(uint8_t client, const uint8_t* payload, size_t length) {
 
   if (!strcmp(cmd, "set")) {
     animator::select(atoi(arg1));
-  } else if (!strcmp(cmd, "speed")) {
-    animator::setSpeed(atoi(arg1));
+  } else if (!strcmp(cmd, "fps")) {
+    animator::setFps(atoi(arg1));
   } else if (!strcmp(cmd, "bright")) {
     animator::setBrightness(atoi(arg1));
   } else if (!strcmp(cmd, "snake")) {
@@ -197,7 +200,22 @@ void handleCommand(uint8_t client, const uint8_t* payload, size_t length) {
     } else if (!strcmp(arg1, "off")) {
       animator::exitLive();
     }
-  }
+  } else if (!strcmp(cmd, "spectrum")) {
+    if (!strcmp(arg1, "on")) {
+      spectrumOwner = client;
+      animator::enterSpectrum();
+    } else if (!strcmp(arg1, "off")) {
+      animator::exitSpectrum();
+    } else if (!strcmp(arg1, "mode") && arg2) {
+      spectrumUseBars = !strcmp(arg2, "bars");
+    }
+  } 
+  // else if (!strcmp(cmd, "draw")) {
+  //   if (!strcmp(arg1, "save") && arg2) animator::saveDraw(arg2);
+  //   else if (!strcmp(arg1, "load") && arg2) animator::loadDraw(arg2);
+  //   else if (!strcmp(arg1, "del") && arg2) animator::deleteDraw(arg2);
+  //   else if (!strcmp(arg1, "list")) animator::listDraw();
+  // }
 }
 
 void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
@@ -215,6 +233,7 @@ void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
       Serial.printf("[ws] client %u déconnecté\n", client);
       pong::leave(client);
       if (liveOwner == client) animator::exitLive();
+      if (spectrumOwner == client) animator::exitSpectrum();
       break;
 
     case WStype_TEXT:
@@ -224,6 +243,14 @@ void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
     case WStype_BIN:
       if (animator::isLive() && !live::showFrame(payload, length)) {
         Serial.printf("[ws] image de taille invalide : %u octets\n", (unsigned)length);
+      }
+      else if (animator::isSpectrum()) {
+        const bool ok = spectrumUseBars
+            ? spectrum::showSpectrum(payload, length)
+            : spectrum::showSpectrogram(payload, length);
+        if (!ok) {
+          Serial.printf("[ws] son de taille invalide : %u octets\n", (unsigned)length);
+        }
       }
       break;
 
@@ -293,6 +320,7 @@ void loop() {
   ws.loop();
 
   if (!animator::isLive()) liveOwner = -1;
+  if (!animator::isSpectrum()) spectrumOwner = -1;
 
   const uint32_t now = millis();
   if (now - lastBroadcast < BROADCAST_INTERVAL_MS) return;

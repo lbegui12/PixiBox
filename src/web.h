@@ -6,7 +6,7 @@
 // -------------------
 // Navigateur -> ESP32, messages texte :
 //   set <index>            choisit une animation
-//   speed <ms>             vitesse des effets
+//   fps <fps>             vitesse des effets
 //   bright <0-255>         luminosité
 //   snake <u|d|l|r>        direction du serpent
 //   pong join | leave      prendre / libérer une raquette
@@ -20,10 +20,12 @@
 //   live on | off          mode Direct
 // Navigateur -> ESP32, message binaire :
 //   NUM_LEDS * 3 octets RGB en ordre de lecture (mode Direct uniquement)
+//   spectrum on | off      NUM_BINS octets de niveaux audio (mode Spectre uniquement)
+//   spectrum mode <spec|bars>  mode Spectre : barre ou spectrogramme   
 //
 // ESP32 -> navigateur (JSON, champ "t" = type) :
 //   {"t":"list","items":[{"id":0,"key":"rain","name":"Pluie","icon":"🌧️","type":"effect"},...]}
-//   {"t":"state","anim":0,"live":false,"speed":50,"bright":100}
+//   {"t":"state","anim":0,"live":false,"fps":60,"bright":100}
 //   {"t":"snake","len":5,"best":12}
 //   {"t":"pong","s1":2,"s2":1,"h1":true,"h2":false}
 //   {"t":"pongJoin","player":1}          (0 = partie complète)

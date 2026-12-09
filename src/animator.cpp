@@ -27,6 +27,10 @@ const Animation* const ANIMATIONS[] = {
     &effects::waves,
     &effects::fire,
     &effects::life,
+    &effects::testText,
+    &effects::clock,
+    &effects::xmasTree,
+    // &effects::fireworks,  
     // Jeux
     &snake::game,
     &pong::game,
@@ -44,16 +48,17 @@ constexpr uint16_t TRANSITION_STEP_MS = 120;
 constexpr uint32_t SAVE_DELAY_MS = 3000;  // regroupe les écritures en flash
 
 int currentIndex = 0;
-bool transitioning = false;
+bool transitioning = false; 
 uint32_t transitionStart = 0;
 int8_t transitionStep = -1;
 
 bool liveMode = false;
+bool spectrumMode = false;
 
 uint32_t frame = 0;
 uint32_t lastFrame = 0;
 
-uint16_t speedMs = DEFAULT_EFFECT_SPEED_MS;
+uint16_t fpsValue = DEFAULT_EFFECT_FPS;
 uint8_t brightnessValue = DEFAULT_BRIGHTNESS;
 
 uint32_t stateVersion = 0;
@@ -81,8 +86,8 @@ void startCurrent() {
 
 void loadSettings() {
   prefs.begin("ledmatrix", false);  // lecture/écriture : crée l'espace au 1er démarrage
-  speedMs = constrain(prefs.getUShort("speed", DEFAULT_EFFECT_SPEED_MS),
-                      MIN_EFFECT_SPEED_MS, MAX_EFFECT_SPEED_MS);
+  fpsValue = constrain(prefs.getUShort("fps", DEFAULT_EFFECT_FPS),
+                      MIN_EFFECT_FPS, MAX_EFFECT_FPS);
   brightnessValue = prefs.getUChar("bright", DEFAULT_BRIGHTNESS);
   const String savedId = prefs.getString("anim", "");
   prefs.end();
@@ -94,7 +99,7 @@ void loadSettings() {
 
 void saveSettings() {
   prefs.begin("ledmatrix", false);
-  prefs.putUShort("speed", speedMs);
+  prefs.putUShort("fps", fpsValue);
   prefs.putUChar("bright", brightnessValue);
   prefs.putString("anim", anim().id);
   prefs.end();
@@ -130,7 +135,7 @@ void loop() {
 
   if (settingsDirty && now - settingsChangedAt >= SAVE_DELAY_MS) saveSettings();
 
-  if (liveMode) return;  // la matrice est pilotée par le navigateur
+  if (liveMode || spectrumMode) return;  // la matrice est pilotée par le navigateur
 
   if (transitioning) {
     runTransition(now);
@@ -139,7 +144,7 @@ void loop() {
 
   if (anim().type == AnimType::Game) {
     anim().update(frame++);  // les jeux gèrent leur propre rythme
-  } else if (now - lastFrame >= speedMs) {
+  } else if (now - lastFrame >= 1000 / fpsValue) {
     lastFrame = now;
     anim().update(frame++);
   }
@@ -152,8 +157,9 @@ int current() { return currentIndex; }
 bool select(int index) {
   if (index < 0 || index >= ANIMATION_COUNT) return false;
 
-  const bool wasLive = liveMode;
+  const bool wasLive = liveMode || spectrumMode;
   liveMode = false;
+  spectrumMode = false;
 
   // Re-sélectionner l'animation en cours (ex : 2e joueur qui rejoint Pong)
   // ne doit pas la relancer.
@@ -190,12 +196,32 @@ void exitLive() {
   changed(false);
 }
 
-uint16_t speed() { return speedMs; }
+bool isSpectrum() {return spectrumMode; }
 
-void setSpeed(int ms) {
-  const uint16_t value = constrain(ms, MIN_EFFECT_SPEED_MS, MAX_EFFECT_SPEED_MS);
-  if (value == speedMs) return;
-  speedMs = value;
+void enterSpectrum() {
+  if (spectrumMode) return;
+  if (!transitioning && anim().end) anim().end();
+  transitioning = false;
+  spectrumMode = true;
+  FastLED.clear(true);
+  Serial.println("[anim] mode spectrum");
+  changed(false);
+}
+
+void exitSpectrum() {
+  if (!spectrumMode) return;
+  spectrumMode = false;
+  startCurrent();
+  Serial.println("[anim] fin du mode spectrum");
+  changed(false);
+}
+
+uint16_t fps() { return fpsValue; }
+
+void setFps(int newFps) {
+  const uint16_t value = constrain(newFps, MIN_EFFECT_FPS, MAX_EFFECT_FPS);
+  if (value == fpsValue) return;
+  fpsValue = value;
   changed(true);
 }
 

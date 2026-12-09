@@ -26,9 +26,9 @@ constexpr uint32_t LED_MAX_MILLIAMPS = 2000;
 //  RÉGLAGES PAR DÉFAUT (modifiables depuis l'interface, sauvegardés en flash)
 // =====================================================================
 constexpr uint8_t DEFAULT_BRIGHTNESS = 100;
-constexpr uint16_t DEFAULT_EFFECT_SPEED_MS = 50;
-constexpr uint16_t MIN_EFFECT_SPEED_MS = 10;
-constexpr uint16_t MAX_EFFECT_SPEED_MS = 500;
+constexpr uint16_t DEFAULT_EFFECT_FPS = 60;
+constexpr uint16_t MIN_EFFECT_FPS = 1;
+constexpr uint16_t MAX_EFFECT_FPS = 150;
 
 // =====================================================================
 //  RÉSEAU

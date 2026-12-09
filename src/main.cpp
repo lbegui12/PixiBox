@@ -11,6 +11,7 @@
 
 #include "animator.h"
 #include "live.h"
+#include "spectrum.h"
 #include "matrix.h"
 #include "net.h"
 #include "web.h"
@@ -21,6 +22,7 @@ void setup() {
 
   matrix::begin();
   live::begin();
+  spectrum::begin();
   net::begin();
   web::begin();
   animator::begin();

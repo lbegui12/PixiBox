@@ -1,5 +1,6 @@
 #include "snake.h"
 #include "../matrix.h"
+#include "../text.h"
 
 namespace snake {
 namespace {
@@ -8,7 +9,7 @@ constexpr uint8_t START_LENGTH = 3;
 constexpr uint16_t START_TICK_MS = 100;  // délai entre deux déplacements
 constexpr uint16_t MIN_TICK_MS = 50;
 constexpr uint16_t TICK_DECREMENT_MS = 3;  // accélération à chaque pomme
-constexpr uint16_t DEATH_ANIM_MS = 900;
+constexpr uint16_t DEATH_ANIM_MS = 3000;
 constexpr uint16_t WIN_ANIM_MS = 3000;
 
 struct Cell {
@@ -103,6 +104,13 @@ void renderDeath(uint32_t elapsed) {
   if (on) {
     for (uint8_t i = 0; i < len; i++) leds[XY(body[i].x, body[i].y)] = CRGB::Red;
   }
+  
+  char buf[4]; 
+  snprintf(buf, sizeof(buf), "%u", len);
+  const char* str = buf;
+
+  
+  text::drawCenterString(str, CRGB::White, CRGB::Black, fonts::BIG_DIGITS_3X5);  
   FastLED.show();
 }
 

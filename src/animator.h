@@ -19,9 +19,12 @@ bool select(int index);       // false si l'index est invalide
 bool isLive();
 void enterLive();
 void exitLive();              // reprend l'animation courante
+bool isSpectrum();
+void enterSpectrum();
+void exitSpectrum();
 
-uint16_t speed();
-void setSpeed(int ms);
+uint16_t fps();
+void setFps(int fps);
 uint8_t brightness();
 void setBrightness(int value);
 
