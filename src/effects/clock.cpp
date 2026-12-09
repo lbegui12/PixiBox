@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <time.h>
 
-// src/effects/clock.cpp
 #include "effects.h"
 #include "../matrix.h"
 #include "../text.h"

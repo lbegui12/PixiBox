@@ -17,6 +17,7 @@ namespace {
 //  Table des animations : l'ordre ici est l'ordre dans l'interface web.
 // -------------------------------------------------------------------------
 const Animation* const ANIMATIONS[] = {
+  
     // Effets
     &effects::sparkles,
     &effects::rain,
@@ -30,7 +31,8 @@ const Animation* const ANIMATIONS[] = {
     &effects::testText,
     &effects::clock,
     &effects::xmasTree,
-    // &effects::fireworks,  
+    &effects::rerE,
+
     // Jeux
     &snake::game,
     &pong::game,

@@ -14,6 +14,7 @@ extern const Animation fire;        // fire.cpp
 extern const Animation life;        // life.cpp
 extern const Animation testText;    // test_text.cpp
 extern const Animation clock;       // clock.cpp
-extern const Animation xmasTree;   // xmas_tree.cpp
+extern const Animation xmasTree;    // xmas_tree.cpp
+extern const Animation rerE;        // prim.cpp
 
 }  // namespace effects
