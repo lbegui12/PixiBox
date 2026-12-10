@@ -67,7 +67,9 @@ uint8_t errCode = ERR_NONE;
 
 // Heure (epoch) du prochain départ vers la destination. Renvoie 0 et positionne
 // errCode si aucun départ exploitable.
-time_t getNextRerEDeparture(const char* jsonPayload, const char* targetDestinationSubstring) {
+// Le JSON est lu en flux directement depuis la connexion TLS (la réponse peut
+// dépasser 80 Ko en journée : impossible à stocker dans un String).
+time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) {
     // La réponse SIRI est imbriquée sur 11 niveaux : la limite par défaut
     // d'ArduinoJson (10) la rejette avec "TooDeep". On la relève, et on filtre
     // pour ne garder que les champs utiles (économie de mémoire).
@@ -81,16 +83,19 @@ time_t getNextRerEDeparture(const char* jsonPayload, const char* targetDestinati
 
     JsonDocument doc;
     const DeserializationError err = deserializeJson(
-        doc, jsonPayload, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(20));
+        doc, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(20));
     if (err == DeserializationError::NoMemory) {
         Serial.println("[PRIM] JSON : mémoire insuffisante");
         errCode = ERR_JSON_MEM;
         return 0;
     }
+    if (err == DeserializationError::EmptyInput) {
+        Serial.println("[PRIM] corps de réponse vide");
+        errCode = ERR_VIDE;
+        return 0;
+    }
     if (err != DeserializationError::Ok) {
-        Serial.printf("[PRIM] JSON illisible : %s (%u octets, fin : %s)\n", err.c_str(),
-                      (unsigned)strlen(jsonPayload),
-                      strlen(jsonPayload) > 40 ? jsonPayload + strlen(jsonPayload) - 40 : jsonPayload);
+        Serial.printf("[PRIM] JSON illisible : %s\n", err.c_str());
         errCode = ERR_JSON;
         return 0;
     }
@@ -152,14 +157,16 @@ static const char* STOP_AREA_ROSA_PARKS = "STIF:StopArea:SP:58498:";
 // Sens Nanterre-La-Folie
 static const char* TARGET_DESTINATION = "Nanterre-La-Folie";
 
-// Exécute la requête GET et renvoie le corps JSON (chaîne vide en cas d'erreur)
-// PRIM n'accepte que le TLS 1.3 : on passe par notre client wolfSSL (Tls13)
-// et une requête HTTP/1.0 écrite à la main (pas de réponse "chunked").
-String fetchRosaParksJson() {
+// Ouvre la connexion, envoie la requête GET et se positionne au début du corps
+// JSON (statut HTTP vérifié, en-têtes sautés). Renvoie false et positionne
+// errCode en cas d'erreur. PRIM n'accepte que le TLS 1.3 : on passe par notre
+// client wolfSSL (Tls13) et une requête HTTP/1.0 écrite à la main (pas de
+// réponse "chunked"). Le corps est ensuite lu en flux depuis `tls`.
+bool ouvrirReponseRosaParks(Tls13& tls) {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("[PRIM] WiFi déconnecté");
         errCode = ERR_WIFI;
-        return "";
+        return false;
     }
 
     // wolfSSL a besoin d'environ 40-50 Ko de tas pour la négociation
@@ -167,18 +174,17 @@ String fetchRosaParksJson() {
     Serial.printf("[PRIM] tas libre : %u octets (plus grand bloc : %u)\n", libre, ESP.getMaxAllocHeap());
     if (ESP.getMaxAllocHeap() < 30000) {
         errCode = ERR_TLS_MEM;
-        return "";
+        return false;
     }
 
     static const char* HOTE = "prim.iledefrance-mobilites.fr";
-    Tls13 tls;
     if (!tls.ouvrir(HOTE)) {
         switch (tls.echec) {
             case Tls13::TCP:         errCode = ERR_TCP; break;
             case Tls13::MEMOIRE:     errCode = ERR_TLS_MEM; break;
             default:                 errCode = ERR_TLS; break;
         }
-        return "";
+        return false;
     }
 
     String requete = "GET /marketplace/stop-monitoring?MonitoringRef=";
@@ -192,7 +198,7 @@ String fetchRosaParksJson() {
         Serial.println("[PRIM] envoi de la requête échoué");
         errCode = ERR_ENVOI;
         tls.fermer();
-        return "";
+        return false;
     }
 
     // Ligne de statut : "HTTP/1.0 200 OK"
@@ -203,7 +209,7 @@ String fetchRosaParksJson() {
         Serial.println("[PRIM] pas de réponse (timeout)");
         errCode = ERR_TIMEOUT;
         tls.fermer();
-        return "";
+        return false;
     }
     int httpCode = 0;
     sscanf(status.c_str(), "HTTP/%*d.%*d %d", &httpCode);
@@ -214,37 +220,23 @@ String fetchRosaParksJson() {
         else if (httpCode >= 500)               errCode = ERR_SERVEUR;
         else                                    errCode = ERR_HTTP;
         tls.fermer();
-        return "";
+        return false;
     }
 
-    // Lit tout le reste (en-têtes + corps) jusqu'à la fermeture, puis coupe au
-    // séparateur "\r\n\r\n". Plus robuste qu'une lecture ligne par ligne.
-    String brut;
-    brut.reserve(16384);
-    uint32_t dernier = millis();
-    while (millis() - dernier < 10000 && brut.length() < 150000) {
+    // Saute les en-têtes (jusqu'à la ligne vide "\r\n\r\n"). Ils sont volumineux
+    // (~3 Ko, dont un énorme content-security-policy) : on les lit sans les stocker.
+    uint32_t etat = 0;  // derniers 4 octets lus
+    int lus = 0;
+    while (etat != 0x0D0A0D0A) {
         const int c = tls.read();
-        if (c < 0) break;
-        brut += (char)c;
-        dernier = millis();
+        if (c < 0 || ++lus > 16384) {
+            Serial.printf("[PRIM] fin des en-têtes introuvable (%d octets lus)\n", lus);
+            errCode = ERR_VIDE;
+            return false;
+        }
+        etat = (etat << 8) | (uint8_t)c;
     }
-    tls.fermer();
-
-    String payload;
-    const int sep = brut.indexOf("\r\n\r\n");
-    if (sep >= 0) {
-        payload = brut.substring(sep + 4);
-    } else {
-        const int accolade = brut.indexOf('{');
-        if (accolade >= 0) payload = brut.substring(accolade);
-    }
-    Serial.printf("[PRIM] reçu %u octets (corps %u) ; début : %.60s\n",
-                  (unsigned)brut.length(), (unsigned)payload.length(), payload.c_str());
-    if (payload.length() == 0) {
-        Serial.println("[PRIM] corps de réponse vide");
-        errCode = ERR_VIDE;
-    }
-    return payload;
+    return true;
 }
 
 bool timeSynced = false;
@@ -253,21 +245,36 @@ uint32_t startMs = 0;
 uint32_t lastPollMs = 0;
 time_t nextDeparture = 0;
 
-constexpr uint32_t POLL_INTERVAL_MS = 45000UL;
-constexpr uint32_t RETRY_INTERVAL_MS = 10000UL;  // nouvel essai plus rapide après une erreur
-constexpr uint32_t NTP_GRACE_MS = 15000UL;       // délai avant d'afficher l'erreur NTP
+// PRIM limite à 1000 requêtes/jour (en-tête x-ratelimit-limit-day) : à 120 s on
+// en fait ~720/jour. Après une erreur on réessaie plus vite, mais avec un recul
+// progressif pour ne pas épuiser le quota (30 s, 60 s, 90 s, puis 120 s).
+constexpr uint32_t POLL_INTERVAL_MS = 120000UL;
+constexpr uint32_t RETRY_STEP_MS = 30000UL;
+constexpr uint32_t MIN_REFETCH_MS = 20000UL;   // délai minimal entre deux requêtes
+constexpr uint32_t NTP_GRACE_MS = 15000UL;     // délai avant d'afficher l'erreur NTP
+uint8_t echecsConsecutifs = 0;
 
 void refreshRerE() {
     if (!timeSynced) return;
     errCode = ERR_NONE;
-    String payload = fetchRosaParksJson();
-    if (errCode == ERR_NONE) {
-        nextDeparture = getNextRerEDeparture(payload.c_str(), TARGET_DESTINATION);
-    } else {
-        nextDeparture = 0;
+    nextDeparture = 0;
+
+    Tls13 tls;
+    if (ouvrirReponseRosaParks(tls)) {
+        nextDeparture = getNextRerEDeparture(tls, TARGET_DESTINATION);
+        tls.fermer();
     }
     initialFetchDone = true;
-    if (errCode != ERR_NONE) Serial.printf("[PRIM] erreur E%02u\n", errCode);
+
+    if (errCode != ERR_NONE) {
+        if (echecsConsecutifs < 255) echecsConsecutifs++;
+        Serial.printf("[PRIM] erreur E%02u (échec n°%u)\n", errCode, echecsConsecutifs);
+    } else {
+        echecsConsecutifs = 0;
+        struct tm dep;
+        localtime_r(&nextDeparture, &dep);
+        Serial.printf("[PRIM] prochain départ : %02d:%02d\n", dep.tm_hour, dep.tm_min);
+    }
 }
 
 void begin() {
@@ -313,8 +320,15 @@ void update(uint32_t frame) {
         }
     }
 
-    // Premier fetch dès que l'heure est calée, puis toutes les 45 s (10 s après une erreur)
-    const uint32_t intervalle = (errCode != ERR_NONE) ? RETRY_INTERVAL_MS : POLL_INTERVAL_MS;
+    // Premier fetch dès que l'heure est calée, puis toutes les 120 s. Après une
+    // erreur : recul progressif. Dès que le train affiché est parti, on rafraîchit
+    // sans attendre (mais pas plus d'une requête toutes les 20 s).
+    uint32_t intervalle = POLL_INTERVAL_MS;
+    if (errCode != ERR_NONE) {
+        intervalle = min(POLL_INTERVAL_MS, RETRY_STEP_MS * (uint32_t)max<uint8_t>(echecsConsecutifs, 1));
+    } else if (nextDeparture > 0 && time(nullptr) >= nextDeparture) {
+        intervalle = MIN_REFETCH_MS;
+    }
     if (!initialFetchDone || (nowMs - lastPollMs >= intervalle)) {
         lastPollMs = nowMs;
         refreshRerE();
