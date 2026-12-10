@@ -1,3 +1,4 @@
+#include "../log.h"
 #include "secrets.h"
 #include "effects.h"
 #include "../matrix.h"
@@ -86,17 +87,17 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     const DeserializationError err = deserializeJson(
         doc, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(20));
     if (err == DeserializationError::NoMemory) {
-        Serial.println("[PRIM] JSON : mémoire insuffisante");
+        Log.println("[PRIM] JSON : mémoire insuffisante");
         errCode = ERR_JSON_MEM;
         return 0;
     }
     if (err == DeserializationError::EmptyInput) {
-        Serial.println("[PRIM] corps de réponse vide");
+        Log.println("[PRIM] corps de réponse vide");
         errCode = ERR_VIDE;
         return 0;
     }
     if (err != DeserializationError::Ok) {
-        Serial.printf("[PRIM] JSON illisible : %s\n", err.c_str());
+        Log.printf("[PRIM] JSON illisible : %s\n", err.c_str());
         errCode = ERR_JSON;
         return 0;
     }
@@ -104,14 +105,14 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     JsonObject delivery = doc["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"][0];
     const char* status = delivery["Status"] | "true";
     if (strcmp(status, "false") == 0) {
-        Serial.println("[PRIM] Status=false dans la réponse");
+        Log.println("[PRIM] Status=false dans la réponse");
         errCode = ERR_STATUS;
         return 0;
     }
 
     JsonArray visits = delivery["MonitoredStopVisit"];
     if (visits.isNull() || visits.size() == 0) {
-        Serial.println("[PRIM] aucun passage annoncé");
+        Log.println("[PRIM] aucun passage annoncé");
         errCode = ERR_AUCUN_PASSAGE;
         return 0;
     }
@@ -143,10 +144,10 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     }
 
     if (matching == 0) {
-        Serial.printf("[PRIM] %d passages, aucun vers \"%s\"\n", (int)visits.size(), targetDestinationSubstring);
+        Log.printf("[PRIM] %d passages, aucun vers \"%s\"\n", (int)visits.size(), targetDestinationSubstring);
         errCode = ERR_AUCUNE_DEST;
     } else if (bestDep == 0) {
-        Serial.printf("[PRIM] %d trains vers la destination mais horaires absents/passés\n", matching);
+        Log.printf("[PRIM] %d trains vers la destination mais horaires absents/passés\n", matching);
         errCode = ERR_HORAIRES;
     } else {
         errCode = ERR_NONE;
@@ -165,14 +166,14 @@ static const char* TARGET_DESTINATION = "Nanterre-La-Folie";
 // réponse "chunked"). Le corps est ensuite lu en flux depuis `tls`.
 bool ouvrirReponseRosaParks(Tls13& tls) {
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[PRIM] WiFi déconnecté");
+        Log.println("[PRIM] WiFi déconnecté");
         errCode = ERR_WIFI;
         return false;
     }
 
     // wolfSSL a besoin d'environ 40-50 Ko de tas pour la négociation
     const uint32_t libre = ESP.getFreeHeap();
-    Serial.printf("[PRIM] tas libre : %u octets (plus grand bloc : %u)\n", libre, ESP.getMaxAllocHeap());
+    Log.printf("[PRIM] tas libre : %u octets (plus grand bloc : %u)\n", libre, ESP.getMaxAllocHeap());
     if (ESP.getMaxAllocHeap() < 30000) {
         errCode = ERR_TLS_MEM;
         return false;
@@ -197,7 +198,7 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     requete += PRIM_TOKEN;
     requete += "\r\nConnection: close\r\n\r\n";
     if (tls.write((const uint8_t*)requete.c_str(), requete.length()) != requete.length()) {
-        Serial.println("[PRIM] envoi de la requête échoué");
+        Log.println("[PRIM] envoi de la requête échoué");
         errCode = ERR_ENVOI;
         tls.fermer();
         return false;
@@ -208,7 +209,7 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     String status = tls.readStringUntil('\n');
     status.trim();
     if (status.length() == 0) {
-        Serial.println("[PRIM] pas de réponse (timeout)");
+        Log.println("[PRIM] pas de réponse (timeout)");
         errCode = ERR_TIMEOUT;
         tls.fermer();
         return false;
@@ -216,7 +217,7 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     int httpCode = 0;
     sscanf(status.c_str(), "HTTP/%*d.%*d %d", &httpCode);
     if (httpCode != 200) {
-        Serial.printf("[PRIM] HTTP %d : %s\n", httpCode, status.c_str());
+        Log.printf("[PRIM] HTTP %d : %s\n", httpCode, status.c_str());
         if (httpCode == 401 || httpCode == 403) errCode = ERR_TOKEN;
         else if (httpCode == 429)               errCode = ERR_RATE;
         else if (httpCode >= 500)               errCode = ERR_SERVEUR;
@@ -232,7 +233,7 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     while (etat != 0x0D0A0D0A) {
         const int c = tls.read();
         if (c < 0 || ++lus > 16384) {
-            Serial.printf("[PRIM] fin des en-têtes introuvable (%d octets lus)\n", lus);
+            Log.printf("[PRIM] fin des en-têtes introuvable (%d octets lus)\n", lus);
             errCode = ERR_VIDE;
             return false;
         }
@@ -270,12 +271,12 @@ void refreshRerE() {
 
     if (errCode != ERR_NONE) {
         if (echecsConsecutifs < 255) echecsConsecutifs++;
-        Serial.printf("[PRIM] erreur E%02u (échec n°%u)\n", errCode, echecsConsecutifs);
+        Log.printf("[PRIM] erreur E%02u (échec n°%u)\n", errCode, echecsConsecutifs);
     } else {
         echecsConsecutifs = 0;
         struct tm dep;
         localtime_r(&nextDeparture, &dep);
-        Serial.printf("[PRIM] prochain départ : %02d:%02d\n", dep.tm_hour, dep.tm_min);
+        Log.printf("[PRIM] prochain départ : %02d:%02d\n", dep.tm_hour, dep.tm_min);
     }
 }
 
