@@ -16,7 +16,9 @@ public:
     enum Echec : uint8_t { AUCUN, TCP, NEGOCIATION, MEMOIRE, DNS };
     Echec echec = AUCUN;
 
-    bool ouvrir(const char* hote, uint16_t port = 443);
+    // ipSecours : adresse IPv4 utilisée si le DNS est en panne et qu'aucune
+    // connexion n'a encore réussi (le serveur est choisi par SNI).
+    bool ouvrir(const char* hote, uint16_t port = 443, const char* ipSecours = nullptr);
     void fermer();
     bool connecte() const { return ssl != nullptr; }
 
