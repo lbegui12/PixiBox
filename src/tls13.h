@@ -13,7 +13,7 @@ public:
     ~Tls13() { fermer(); }
 
     // Étape où la dernière ouverture a échoué (pour le diagnostic)
-    enum Echec : uint8_t { AUCUN, TCP, NEGOCIATION, MEMOIRE };
+    enum Echec : uint8_t { AUCUN, TCP, NEGOCIATION, MEMOIRE, DNS };
     Echec echec = AUCUN;
 
     bool ouvrir(const char* hote, uint16_t port = 443);

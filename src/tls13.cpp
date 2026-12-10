@@ -3,6 +3,11 @@
 #include <wolfssl/wolfcrypt/settings.h>
 #include <wolfssl/ssl.h>
 
+#include <WiFi.h>
+#include <errno.h>
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
+
 #ifndef HAVE_SNI
 #error "wolfSSL doit être compilé avec HAVE_SNI (voir build_flags dans platformio.ini)"
 #endif
@@ -11,6 +16,7 @@ namespace {
 
 constexpr uint32_t DELAI_MS = 10000;
 WOLFSSL_CTX* contexte = nullptr;
+IPAddress derniereAdresse(0, 0, 0, 0);  // dernière adresse ayant répondu
 
 // wolfSSL ignore le réseau Arduino : on lui fournit la lecture/écriture du socket
 int recevoir(WOLFSSL*, char* donnees, int taille, void* ctx) {
@@ -47,8 +53,48 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
         wolfSSL_SetIOSend(contexte, envoyer);
     }
 
-    if (!socket.connect(hote, port, DELAI_MS)) {
-        Serial.printf("[TLS] %s : connexion TCP impossible\n", hote);
+    // Résolution DNS en IPv4 uniquement : le serveur (Cloudflare) a des adresses
+    // IPv6 que la box n'achemine pas forcément, et on veut pouvoir distinguer
+    // "DNS en panne" de "connexion refusée".
+    IPAddress adresses[4];
+    int nb = 0;
+    {
+        struct addrinfo indice = {};
+        indice.ai_family = AF_INET;
+        indice.ai_socktype = SOCK_STREAM;
+        struct addrinfo* liste = nullptr;
+        const int r = getaddrinfo(hote, nullptr, &indice, &liste);
+        for (struct addrinfo* a = liste; a && nb < 4; a = a->ai_next) {
+            adresses[nb++] = IPAddress(reinterpret_cast<struct sockaddr_in*>(a->ai_addr)->sin_addr.s_addr);
+        }
+        if (liste) freeaddrinfo(liste);
+        if (r != 0 || nb == 0) {
+            Serial.printf("[TLS] %s : résolution DNS impossible (code %d, serveur DNS %s, WiFi %d)\n",
+                          hote, r, WiFi.dnsIP().toString().c_str(), (int)WiFi.status());
+            // Repli sur la dernière adresse qui a fonctionné
+            if (derniereAdresse != IPAddress(0, 0, 0, 0)) {
+                adresses[nb++] = derniereAdresse;
+            } else {
+                echec = DNS;
+                return false;
+            }
+        }
+    }
+
+    // Essaie chaque adresse (5 s chacune) ; mémorise celle qui répond
+    bool connecte = false;
+    for (int i = 0; i < nb && !connecte; i++) {
+        errno = 0;
+        connecte = socket.connect(adresses[i], port, 5000);
+        if (!connecte) {
+            Serial.printf("[TLS] connexion à %s impossible (errno %d, RSSI %d dBm)\n",
+                          adresses[i].toString().c_str(), errno, WiFi.RSSI());
+            socket.stop();
+        } else {
+            derniereAdresse = adresses[i];
+        }
+    }
+    if (!connecte) {
         echec = TCP;
         return false;
     }
