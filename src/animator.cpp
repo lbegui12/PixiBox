@@ -1,3 +1,4 @@
+#include "log.h"
 #include "animator.h"
 
 #include <Preferences.h>
@@ -106,7 +107,7 @@ void saveSettings() {
   prefs.putString("anim", anim().id);
   prefs.end();
   settingsDirty = false;
-  Serial.println("[réglages] sauvegardés");
+  Log.println("[réglages] sauvegardés");
 }
 
 void runTransition(uint32_t now) {
@@ -128,7 +129,7 @@ void runTransition(uint32_t now) {
 void begin() {
   loadSettings();
   FastLED.setBrightness(brightnessValue);
-  Serial.printf("[anim] démarrage sur \"%s\"\n", anim().id);
+  Log.printf("[anim] démarrage sur \"%s\"\n", anim().id);
   startCurrent();
 }
 
@@ -173,7 +174,7 @@ bool select(int index) {
   transitionStart = millis();
   transitionStep = -1;
 
-  Serial.printf("[anim] -> \"%s\"\n", anim().id);
+  Log.printf("[anim] -> \"%s\"\n", anim().id);
   changed(true);
   return true;
 }
@@ -186,7 +187,7 @@ void enterLive() {
   transitioning = false;
   liveMode = true;
   FastLED.clear(true);
-  Serial.println("[anim] mode direct");
+  Log.println("[anim] mode direct");
   changed(false);
 }
 
@@ -194,7 +195,7 @@ void exitLive() {
   if (!liveMode) return;
   liveMode = false;
   startCurrent();
-  Serial.println("[anim] fin du mode direct");
+  Log.println("[anim] fin du mode direct");
   changed(false);
 }
 
@@ -206,7 +207,7 @@ void enterSpectrum() {
   transitioning = false;
   spectrumMode = true;
   FastLED.clear(true);
-  Serial.println("[anim] mode spectrum");
+  Log.println("[anim] mode spectrum");
   changed(false);
 }
 
@@ -214,7 +215,7 @@ void exitSpectrum() {
   if (!spectrumMode) return;
   spectrumMode = false;
   startCurrent();
-  Serial.println("[anim] fin du mode spectrum");
+  Log.println("[anim] fin du mode spectrum");
   changed(false);
 }
 

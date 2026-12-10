@@ -1,3 +1,4 @@
+#include "log.h"
 #include "web.h"
 
 #include <LittleFS.h>
@@ -11,6 +12,7 @@
 #include "games/pong.h"
 #include "games/snake.h"
 #include "live.h"
+#include "log_page.h"
 #include "spectrum.h"
 
 namespace web {
@@ -221,7 +223,7 @@ void handleCommand(uint8_t client, const uint8_t* payload, size_t length) {
 void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
     case WStype_CONNECTED:
-      Serial.printf("[ws] client %u connecté (%s)\n", client, ws.remoteIP(client).toString().c_str());
+      Log.printf("[ws] client %u connecté (%s)\n", client, ws.remoteIP(client).toString().c_str());
       send(client, listJson());
       send(client, stateJson());
       send(client, snakeJson(snakeInfo()));
@@ -230,7 +232,7 @@ void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
       break;
 
     case WStype_DISCONNECTED:
-      Serial.printf("[ws] client %u déconnecté\n", client);
+      Log.printf("[ws] client %u déconnecté\n", client);
       pong::leave(client);
       if (liveOwner == client) animator::exitLive();
       if (spectrumOwner == client) animator::exitSpectrum();
@@ -242,14 +244,14 @@ void onWsEvent(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
 
     case WStype_BIN:
       if (animator::isLive() && !live::showFrame(payload, length)) {
-        Serial.printf("[ws] image de taille invalide : %u octets\n", (unsigned)length);
+        Log.printf("[ws] image de taille invalide : %u octets\n", (unsigned)length);
       }
       else if (animator::isSpectrum()) {
         const bool ok = spectrumUseBars
             ? spectrum::showSpectrum(payload, length)
             : spectrum::showSpectrogram(payload, length);
         if (!ok) {
-          Serial.printf("[ws] son de taille invalide : %u octets\n", (unsigned)length);
+          Log.printf("[ws] son de taille invalide : %u octets\n", (unsigned)length);
         }
       }
       break;
@@ -301,9 +303,25 @@ void handleRequest() {
 
 void begin() {
   fsMounted = LittleFS.begin(false);
-  if (!fsMounted) Serial.println("[web] LittleFS non monté : as-tu lancé `pio run -t uploadfs` ?");
+  if (!fsMounted) Log.println("[web] LittleFS non monté : as-tu lancé `pio run -t uploadfs` ?");
 
-  http.onNotFound(handleRequest);  // toutes les URLs passent par les fichiers
+  // Journal en direct : page intégrée au firmware + lecture par curseur
+  http.on("/log", HTTP_GET, []() {
+    http.sendHeader("Cache-Control", "no-store");
+    http.send_P(200, "text/html; charset=utf-8", LOG_PAGE);
+  });
+  http.on("/log/data", HTTP_GET, []() {
+    const uint32_t depuis = strtoul(http.arg("since").c_str(), nullptr, 10);
+    String texte;
+    uint32_t suivant = 0;
+    const bool perdu = Log.lire(depuis, texte, suivant);
+    http.sendHeader("Cache-Control", "no-store");
+    http.sendHeader("X-Next", String(suivant));
+    http.sendHeader("X-Lost", perdu && depuis != 0 ? "1" : "0");
+    http.send(200, "text/plain; charset=utf-8", texte);
+  });
+
+  http.onNotFound(handleRequest);  // toutes les autres URLs passent par les fichiers
   http.begin();
 
   ws.begin();
@@ -312,7 +330,7 @@ void begin() {
   // téléphone qui se met en veille libère sa raquette tout seul.
   ws.enableHeartbeat(5000, 3000, 2);
 
-  Serial.printf("[web] HTTP sur le port %u, WebSocket sur le port %u\n", HTTP_PORT, WS_PORT);
+  Log.printf("[web] HTTP sur le port %u, WebSocket sur le port %u\n", HTTP_PORT, WS_PORT);
 }
 
 void loop() {

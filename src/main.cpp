@@ -7,6 +7,7 @@
 //   net      : WiFi, mDNS, mise à jour OTA
 //   web      : page web (HTTP) + commandes temps réel (WebSocket)
 
+#include "log.h"
 #include <Arduino.h>
 
 #include "animator.h"
@@ -18,7 +19,7 @@
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\n=== LED Matrix ===");
+  Log.println("\n=== LED Matrix ===");
 
   matrix::begin();
   live::begin();

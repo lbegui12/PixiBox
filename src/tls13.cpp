@@ -1,3 +1,4 @@
+#include "log.h"
 #include "tls13.h"
 
 #include <wolfssl/wolfcrypt/settings.h>
@@ -69,7 +70,7 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
         }
         if (liste) freeaddrinfo(liste);
         if (r != 0 || nb == 0) {
-            Serial.printf("[TLS] %s : résolution DNS impossible (code %d, serveur DNS %s, WiFi %d)\n",
+            Log.printf("[TLS] %s : résolution DNS impossible (code %d, serveur DNS %s, WiFi %d)\n",
                           hote, r, WiFi.dnsIP().toString().c_str(), (int)WiFi.status());
             // Repli sur la dernière adresse qui a fonctionné
             if (derniereAdresse != IPAddress(0, 0, 0, 0)) {
@@ -87,7 +88,7 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
         errno = 0;
         connecte = socket.connect(adresses[i], port, 5000);
         if (!connecte) {
-            Serial.printf("[TLS] connexion à %s impossible (errno %d, RSSI %d dBm)\n",
+            Log.printf("[TLS] connexion à %s impossible (errno %d, RSSI %d dBm)\n",
                           adresses[i].toString().c_str(), errno, WiFi.RSSI());
             socket.stop();
         } else {
@@ -101,7 +102,7 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
 
     ssl = wolfSSL_new(contexte);
     if (!ssl) {
-        Serial.println("[TLS] mémoire insuffisante (wolfSSL_new)");
+        Log.println("[TLS] mémoire insuffisante (wolfSSL_new)");
         echec = MEMOIRE;
         socket.stop();
         return false;
@@ -113,7 +114,7 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
     if (wolfSSL_connect(ssl) != WOLFSSL_SUCCESS) {
         char erreur[80];
         wolfSSL_ERR_error_string_n(wolfSSL_get_error(ssl, 0), erreur, sizeof(erreur));
-        Serial.printf("[TLS] %s : échec de la négociation (%s)\n", hote, erreur);
+        Log.printf("[TLS] %s : échec de la négociation (%s)\n", hote, erreur);
         fermer();
         echec = NEGOCIATION;
         return false;

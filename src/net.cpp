@@ -1,3 +1,4 @@
+#include "log.h"
 #include "net.h"
 
 #include <ArduinoOTA.h>
@@ -45,19 +46,19 @@ bool connectStation() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD, 1, bssid);
   // WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  Serial.printf("[wifi] connexion à \"%s\"", WIFI_SSID);
+  Log.printf("[wifi] connexion à \"%s\"", WIFI_SSID);
   const uint32_t start = millis();
   uint32_t step = 0;
   while (WiFi.status() != WL_CONNECTED) {
     if (millis() - start > WIFI_CONNECT_TIMEOUT_MS) {
-      Serial.println(" échec");
+      Log.println(" échec");
       return false;
     }
     drawSpinner(step++);
-    if (step % 10 == 0) Serial.print('.');
+    if (step % 10 == 0) Log.print('.');
     delay(50);
   }
-  Serial.printf(" OK, IP : %s\n", WiFi.localIP().toString().c_str());
+  Log.printf(" OK, IP : %s\n", WiFi.localIP().toString().c_str());
   return true;
 }
 
@@ -65,7 +66,7 @@ void startAccessPoint() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_AP);
   WiFi.softAP(FALLBACK_AP_SSID, FALLBACK_AP_PASSWORD);
-  Serial.printf("[wifi] point d'accès \"%s\" (mdp \"%s\"), interface : http://%s\n",
+  Log.printf("[wifi] point d'accès \"%s\" (mdp \"%s\"), interface : http://%s\n",
                 FALLBACK_AP_SSID, FALLBACK_AP_PASSWORD, WiFi.softAPIP().toString().c_str());
 }
 
@@ -74,16 +75,16 @@ void setupOta() {
   if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.setPassword(OTA_PASSWORD);
 
   ArduinoOTA.onStart([]() {
-    Serial.println("[ota] début de la mise à jour");
+    Log.println("[ota] début de la mise à jour");
     FastLED.clear(true);
   });
   ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
     matrix::drawProgress(total ? (uint32_t)done * 1000 / total : 0, CRGB::DarkCyan);
     FastLED.show();
   });
-  ArduinoOTA.onEnd([]() { Serial.println("[ota] terminé, redémarrage"); });
+  ArduinoOTA.onEnd([]() { Log.println("[ota] terminé, redémarrage"); });
   ArduinoOTA.onError([](ota_error_t error) {
-    Serial.printf("[ota] erreur %u\n", error);
+    Log.printf("[ota] erreur %u\n", error);
     flash(CRGB::Red);
   });
 
@@ -104,7 +105,7 @@ void begin() {
 
   setupOta();
   MDNS.addService("http", "tcp", HTTP_PORT);
-  Serial.printf("[wifi] interface : http://%s.local\n", HOSTNAME);
+  Log.printf("[wifi] interface : http://%s.local\n", HOSTNAME);
 }
 
 void loop() { ArduinoOTA.handle(); }
