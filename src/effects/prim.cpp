@@ -235,7 +235,8 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     }
 
     static const char* HOTE = "prim.iledefrance-mobilites.fr";
-    if (!tls.ouvrir(HOTE)) {
+    // 104.18.32.19 : adresse Cloudflare de PRIM, utilisée seulement si le DNS est en panne
+    if (!tls.ouvrir(HOTE, 443, "104.18.32.19")) {
         switch (tls.echec) {
             case Tls13::DNS:         errCode = ERR_DNS; break;
             case Tls13::TCP:         errCode = ERR_TCP; break;
