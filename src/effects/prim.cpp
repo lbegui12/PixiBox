@@ -47,6 +47,7 @@ time_t parseIsoUtc(const char* iso) {
 //   10 heure (NTP) non synchronisée      11 WiFi déconnecté
 //   20 connexion TCP impossible          21 négociation TLS 1.3 échouée
 //   22 mémoire insuffisante (TLS)        23 envoi de la requête échoué
+//   24 résolution DNS impossible
 //   30 pas de réponse (timeout)          31 token refusé (HTTP 401/403)
 //   32 trop de requêtes (HTTP 429)       33 erreur serveur (HTTP 5xx)
 //   34 autre erreur HTTP                 35 réponse vide
@@ -57,7 +58,7 @@ time_t parseIsoUtc(const char* iso) {
 enum ErrCode : uint8_t {
     ERR_NONE = 0,
     ERR_NTP = 10, ERR_WIFI = 11,
-    ERR_TCP = 20, ERR_TLS = 21, ERR_TLS_MEM = 22, ERR_ENVOI = 23,
+    ERR_TCP = 20, ERR_TLS = 21, ERR_TLS_MEM = 22, ERR_ENVOI = 23, ERR_DNS = 24,
     ERR_TIMEOUT = 30, ERR_TOKEN = 31, ERR_RATE = 32, ERR_SERVEUR = 33, ERR_HTTP = 34, ERR_VIDE = 35,
     ERR_JSON = 40, ERR_AUCUN_PASSAGE = 41, ERR_AUCUNE_DEST = 42, ERR_HORAIRES = 43,
     ERR_STATUS = 44, ERR_JSON_MEM = 45,
@@ -180,6 +181,7 @@ bool ouvrirReponseRosaParks(Tls13& tls) {
     static const char* HOTE = "prim.iledefrance-mobilites.fr";
     if (!tls.ouvrir(HOTE)) {
         switch (tls.echec) {
+            case Tls13::DNS:         errCode = ERR_DNS; break;
             case Tls13::TCP:         errCode = ERR_TCP; break;
             case Tls13::MEMOIRE:     errCode = ERR_TLS_MEM; break;
             default:                 errCode = ERR_TLS; break;
