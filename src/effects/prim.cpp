@@ -1,3 +1,13 @@
+// Effet "RER E" : tableau de bord du prochain train à Rosa Parks (sens Nanterre-La-Folie).
+//
+//   lignes 0-4  : minutes avant le prochain train ATTEIGNABLE (1 ou 2 chiffres)
+//   ligne  7    : radar des 18 prochaines minutes (1 pixel = 2 min, gauche = maintenant)
+//   ligne  9    : retard (1 pixel jaune par minute) ou train annulé (rouge clignotant)
+//   pixel (8,0) : gris clignotant = données anciennes ou erreur récente
+//
+// Couleur des chiffres : vert = large marge, orange pulsant = il faut y aller,
+// gris = trop tard pour ce train (le suivant devient le train principal).
+
 #include "../log.h"
 #include "secrets.h"
 #include "effects.h"
@@ -12,34 +22,40 @@
 
 namespace {
 
-// Parse "2026-12-09T16:09:50.000Z" en timestamp epoch UTC
-time_t parseIsoUtc(const char* iso) {
-    if (!iso) return 0;
-    struct tm tm{};
-    int year, month, day, hour, minute, sec;
-    if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &sec) != 6) {
-        return 0;
-    }
-    tm.tm_year = year - 1900;
-    tm.tm_mon  = month - 1;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min  = minute;
-    tm.tm_sec  = sec;
-    tm.tm_isdst = 0;
+// ---------------------------------------------------------------------------
+//  Réglages
+// ---------------------------------------------------------------------------
+constexpr uint16_t WALK_SECONDS = 60;              // temps de marche jusqu'au quai
+constexpr uint16_t COMFORT_MARGIN_SECONDS = 240;   // au-delà de marche + marge : vert
+constexpr uint16_t RADAR_SECONDS_PER_PIXEL = 120;  // 9 pixels = 18 minutes
+constexpr uint8_t RADAR_ROW = 7;
+constexpr uint8_t ALERT_ROW = 9;
 
-    char* oldTz = getenv("TZ");
-    String savedTz = oldTz ? String(oldTz) : "";
-    setenv("TZ", "UTC0", 1);
-    tzset();
-    time_t t = mktime(&tm);
-    if (savedTz.length() > 0) {
-        setenv("TZ", savedTz.c_str(), 1);
-    } else {
-        unsetenv("TZ");
-    }
-    tzset();
-    return t;
+constexpr uint8_t NIGHT_START_HOUR = 23;           // atténuation de 23h à 6h
+constexpr uint8_t NIGHT_END_HOUR = 6;
+constexpr uint8_t NIGHT_SCALE = 60;                // 0..255
+
+constexpr uint32_t STALE_WARN_MS = 180000UL;       // pixel gris si données > 3 min
+constexpr uint32_t STALE_MAX_MS = 300000UL;        // au-delà : on affiche le code d'erreur
+
+constexpr uint8_t MAX_TRAINS = 6;
+
+// ---------------------------------------------------------------------------
+//  Utilitaires
+// ---------------------------------------------------------------------------
+
+// Parse "2026-12-09T16:09:50.000Z" en epoch UTC, par calcul direct
+// (pas de mktime : pas besoin de jongler avec le fuseau horaire).
+time_t parseIsoUtc(const char* iso) {
+    int y, m, d, hh, mm, ss;
+    if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &m, &d, &hh, &mm, &ss) != 6) return 0;
+    y -= (m <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const long days = (long)era * 146097L + (long)doe - 719468L;
+    return (time_t)(days * 86400L + hh * 3600L + mm * 60L + ss);
 }
 
 // ---------------------------------------------------------------------------
@@ -55,6 +71,8 @@ time_t parseIsoUtc(const char* iso) {
 //   40 JSON illisible                    41 aucun passage annoncé à la gare
 //   42 aucun train vers la destination   43 horaires absents ou déjà passés
 //   44 PRIM signale une erreur (Status)  45 JSON trop gros (mémoire)
+// Les codes 41-43 ne sont pas de vraies pannes (ex. fin de service la nuit) :
+// l'écran affiche alors "--" au lieu du code.
 // ---------------------------------------------------------------------------
 enum ErrCode : uint8_t {
     ERR_NONE = 0,
@@ -67,14 +85,36 @@ enum ErrCode : uint8_t {
 
 uint8_t errCode = ERR_NONE;
 
-// Heure (epoch) du prochain départ vers la destination. Renvoie 0 et positionne
-// errCode si aucun départ exploitable.
-// Le JSON est lu en flux directement depuis la connexion TLS (la réponse peut
-// dépasser 80 Ko en journée : impossible à stocker dans un String).
-time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) {
-    // La réponse SIRI est imbriquée sur 11 niveaux : la limite par défaut
-    // d'ArduinoJson (10) la rejette avec "TooDeep". On la relève, et on filtre
-    // pour ne garder que les champs utiles (économie de mémoire).
+bool isEmptyCode(uint8_t c) {
+    return c == ERR_AUCUN_PASSAGE || c == ERR_AUCUNE_DEST || c == ERR_HORAIRES;
+}
+
+// ---------------------------------------------------------------------------
+//  Données : les prochains trains, triés par heure de départ
+// ---------------------------------------------------------------------------
+struct Train {
+    time_t dep;    // départ prévu (temps réel)
+    time_t aimed;  // départ théorique (0 si absent)
+};
+
+Train trains[MAX_TRAINS];
+uint8_t trainCount = 0;
+time_t cancelledAt = 0;   // heure théorique du prochain train annulé (0 = aucun)
+uint32_t lastOkMs = 0;    // dernière réponse PRIM exploitable (0 = jamais)
+
+void commit(const Train* tmp, uint8_t n, time_t cancelled) {
+    for (uint8_t i = 0; i < n; i++) trains[i] = tmp[i];
+    trainCount = n;
+    cancelledAt = cancelled;
+    lastOkMs = millis();
+}
+
+// Lit le JSON en flux depuis la connexion TLS (la réponse peut dépasser 80 Ko :
+// impossible à stocker dans un String). En cas d'erreur, positionne errCode et
+// GARDE les anciennes données (affichées avec un pixel "périmé").
+void readTrains(Stream& in, const char* targetDestinationSubstring) {
+    // La réponse SIRI est imbriquée sur 11 niveaux : on relève la limite
+    // d'ArduinoJson (10 par défaut) et on filtre pour économiser la mémoire.
     JsonDocument filter;
     JsonObject f = filter["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"][0].to<JsonObject>();
     f["Status"] = true;
@@ -82,6 +122,7 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     fv["DestinationName"][0]["value"] = true;
     fv["MonitoredCall"]["ExpectedDepartureTime"] = true;
     fv["MonitoredCall"]["AimedDepartureTime"] = true;
+    fv["MonitoredCall"]["DepartureStatus"] = true;
 
     JsonDocument doc;
     const DeserializationError err = deserializeJson(
@@ -89,17 +130,17 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     if (err == DeserializationError::NoMemory) {
         Log.println("[PRIM] JSON : mémoire insuffisante");
         errCode = ERR_JSON_MEM;
-        return 0;
+        return;
     }
     if (err == DeserializationError::EmptyInput) {
         Log.println("[PRIM] corps de réponse vide");
         errCode = ERR_VIDE;
-        return 0;
+        return;
     }
     if (err != DeserializationError::Ok) {
         Log.printf("[PRIM] JSON illisible : %s\n", err.c_str());
         errCode = ERR_JSON;
-        return 0;
+        return;
     }
 
     JsonObject delivery = doc["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"][0];
@@ -107,19 +148,21 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
     if (strcmp(status, "false") == 0) {
         Log.println("[PRIM] Status=false dans la réponse");
         errCode = ERR_STATUS;
-        return 0;
+        return;
     }
 
     JsonArray visits = delivery["MonitoredStopVisit"];
     if (visits.isNull() || visits.size() == 0) {
         Log.println("[PRIM] aucun passage annoncé");
+        commit(nullptr, 0, 0);
         errCode = ERR_AUCUN_PASSAGE;
-        return 0;
+        return;
     }
 
-    time_t now = time(nullptr);
-    time_t bestDep = 0;
-    long bestDiffSec = LONG_MAX;
+    const time_t now = time(nullptr);
+    Train tmp[MAX_TRAINS];
+    uint8_t n = 0;
+    time_t cancelled = 0;
     int matching = 0;
 
     for (JsonObject visit : visits) {
@@ -130,29 +173,41 @@ time_t getNextRerEDeparture(Stream& in, const char* targetDestinationSubstring) 
         }
         matching++;
 
-        // Horaire prévu en temps réel, à défaut l'horaire théorique
         JsonObject call = mvj["MonitoredCall"];
-        const char* dep = call["ExpectedDepartureTime"] | (const char*)(call["AimedDepartureTime"] | "");
-        time_t depTime = parseIsoUtc(dep);
-        if (depTime <= 0) continue;
+        const char* expectedStr = call["ExpectedDepartureTime"] | "";
+        const char* aimedStr = call["AimedDepartureTime"] | "";
+        const time_t aimed = parseIsoUtc(aimedStr);
+        const time_t dep = parseIsoUtc(expectedStr[0] ? expectedStr : aimedStr);
+        if (dep <= 0) continue;
 
-        long diff = (long)difftime(depTime, now);
-        if (diff >= 0 && diff < bestDiffSec) {
-            bestDiffSec = diff;
-            bestDep = depTime;
+        // Train annulé : on retient le prochain pour l'alerte, mais il ne compte pas
+        if (strcmp(call["DepartureStatus"] | "", "cancelled") == 0) {
+            const time_t t = aimed > 0 ? aimed : dep;
+            if (t >= now - 60 && (cancelled == 0 || t < cancelled)) cancelled = t;
+            continue;
         }
+        if (dep < now) continue;  // déjà parti
+
+        // Insertion triée, on garde les MAX_TRAINS plus proches
+        if (n == MAX_TRAINS && dep >= tmp[n - 1].dep) continue;
+        uint8_t i = (n < MAX_TRAINS) ? n++ : n - 1;
+        while (i > 0 && tmp[i - 1].dep > dep) {
+            tmp[i] = tmp[i - 1];
+            i--;
+        }
+        tmp[i] = {dep, aimed};
     }
 
+    commit(tmp, n, cancelled);
     if (matching == 0) {
         Log.printf("[PRIM] %d passages, aucun vers \"%s\"\n", (int)visits.size(), targetDestinationSubstring);
         errCode = ERR_AUCUNE_DEST;
-    } else if (bestDep == 0) {
-        Log.printf("[PRIM] %d trains vers la destination mais horaires absents/passés\n", matching);
+    } else if (n == 0) {
+        Log.printf("[PRIM] %d trains vers la destination mais horaires absents/passés/annulés\n", matching);
         errCode = ERR_HORAIRES;
     } else {
         errCode = ERR_NONE;
     }
-    return bestDep;
 }
 
 static const char* STOP_AREA_ROSA_PARKS = "STIF:StopArea:SP:58498:";
@@ -246,7 +301,6 @@ bool timeSynced = false;
 bool initialFetchDone = false;
 uint32_t startMs = 0;
 uint32_t lastPollMs = 0;
-time_t nextDeparture = 0;
 
 // PRIM limite à 1000 requêtes/jour (en-tête x-ratelimit-limit-day) : à 120 s on
 // en fait ~720/jour. Après une erreur on réessaie plus vite, mais avec un recul
@@ -260,11 +314,10 @@ uint8_t echecsConsecutifs = 0;
 void refreshRerE() {
     if (!timeSynced) return;
     errCode = ERR_NONE;
-    nextDeparture = 0;
 
     Tls13 tls;
     if (ouvrirReponseRosaParks(tls)) {
-        nextDeparture = getNextRerEDeparture(tls, TARGET_DESTINATION);
+        readTrains(tls, TARGET_DESTINATION);
         tls.fermer();
     }
     initialFetchDone = true;
@@ -274,16 +327,18 @@ void refreshRerE() {
         Log.printf("[PRIM] erreur E%02u (échec n°%u)\n", errCode, echecsConsecutifs);
     } else {
         echecsConsecutifs = 0;
-        struct tm dep;
-        localtime_r(&nextDeparture, &dep);
-        Log.printf("[PRIM] prochain départ : %02d:%02d\n", dep.tm_hour, dep.tm_min);
+        const time_t now = time(nullptr);
+        Log.printf("[PRIM] %u trains à venir, prochain dans %ld s\n",
+                   trainCount, trainCount ? (long)(trains[0].dep - now) : -1L);
     }
 }
 
 void begin() {
     timeSynced = false;
     initialFetchDone = false;
-    nextDeparture = 0;
+    trainCount = 0;
+    cancelledAt = 0;
+    lastOkMs = 0;
     errCode = ERR_NONE;
     startMs = millis();
     lastPollMs = 0;
@@ -291,13 +346,105 @@ void begin() {
     configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org");
 }
 
+// ---------------------------------------------------------------------------
+//  Affichage
+// ---------------------------------------------------------------------------
+
 // Affiche un code d'erreur à 2 chiffres (dizaine en haut, unité en bas), rouge clignotant
 void drawError(uint8_t code, uint32_t frame) {
-    if ((frame / 15) % 2 != 0) return;  // clignotement : l'heure, elle, ne clignote jamais
+    if ((frame / 15) % 2 != 0) return;
     char tens[2] = {(char)('0' + (code / 10) % 10), 0};
     char units[2] = {(char)('0' + code % 10), 0};
     text::drawString(tens, 3, 0, CRGB::Red, CRGB::Black, fonts::BIG_DIGITS_3X5);
     text::drawString(units, 3, 5, CRGB::Red, CRGB::Black, fonts::BIG_DIGITS_3X5);
+}
+
+// Minutes en grand, centrées (1 ou 2 chiffres) sur les lignes 0-4
+void drawMinutes(int minutes, const CRGB& color) {
+    minutes = constrain(minutes, 0, 99);
+    char buf[3];
+    snprintf(buf, sizeof(buf), "%d", minutes);
+    const int x = (minutes >= 10) ? 1 : 3;
+    text::drawString(buf, x, 0, color, CRGB::Black, fonts::BIG_DIGITS_3X5);
+}
+
+// Radar : 1 pixel = RADAR_SECONDS_PER_PIXEL, gauche = maintenant.
+// Trains suivants et trains ratés en faible, train principal en vif.
+void drawRadar(time_t now, int mainIdx, const CRGB& mainColor) {
+    for (int pass = 0; pass < 2; pass++) {          // 0 : faibles, 1 : principal par-dessus
+        for (uint8_t i = 0; i < trainCount; i++) {
+            const long secs = (long)(trains[i].dep - now);
+            if (secs < 0) continue;
+            const bool isMain = ((int)i == mainIdx);
+            if (isMain != (pass == 1)) continue;
+
+            const int x = secs / RADAR_SECONDS_PER_PIXEL;
+            if (x >= MATRIX_W) continue;
+
+            CRGB c = mainColor;
+            if (!isMain) c = (secs < WALK_SECONDS) ? CRGB(35, 35, 35) : CRGB(0, 45, 55);
+            setPixel(x, RADAR_ROW, c);
+        }
+    }
+}
+
+// Ligne du bas : train annulé (rouge clignotant) sinon retard du train principal
+void drawAlertRow(time_t now, int mainIdx) {
+    const bool cancelledSoon = cancelledAt > 0 && now <= cancelledAt + 60 && cancelledAt - now <= 600;
+    if (cancelledSoon) {
+        if ((millis() / 500) % 2 == 0) {
+            for (int x = 0; x < MATRIX_W; x++) setPixel(x, ALERT_ROW, CRGB::Red);
+        }
+        return;
+    }
+    if (mainIdx < 0 || trains[mainIdx].aimed <= 0) return;
+
+    const long delayMin = ((long)(trains[mainIdx].dep - trains[mainIdx].aimed) + 30) / 60;
+    const int lit = constrain(delayMin, 0L, (long)MATRIX_W);
+    for (int x = 0; x < lit; x++) setPixel(x, ALERT_ROW, CRGB(255, 190, 0));
+}
+
+void drawDashboard(time_t now, bool stale) {
+    // Premier train qu'on peut encore attraper, et premier train à venir tout court
+    int mainIdx = -1, firstUpcoming = -1;
+    for (uint8_t i = 0; i < trainCount; i++) {
+        const long secs = (long)(trains[i].dep - now);
+        if (secs < 0) continue;
+        if (firstUpcoming < 0) firstUpcoming = i;
+        if (secs >= WALK_SECONDS) { mainIdx = i; break; }
+    }
+
+    CRGB mainColor = CRGB::Green;
+    if (mainIdx >= 0) {
+        const long secs = (long)(trains[mainIdx].dep - now);
+        if (secs < WALK_SECONDS + COMFORT_MARGIN_SECONDS) {
+            // Il faut y aller : orange qui pulse doucement
+            mainColor = CRGB(255, 90, 0);
+            mainColor.nscale8(beatsin8(40, 140, 255));
+        }
+        // Arrondi vers le bas : mieux vaut arriver en avance
+        drawMinutes((int)(secs / 60), mainColor);
+    } else if (firstUpcoming >= 0) {
+        // Tous les trains connus sont déjà trop proches : gris
+        drawMinutes((int)((long)(trains[firstUpcoming].dep - now) / 60), CRGB(60, 60, 60));
+    } else {
+        text::drawString("--", 1, 2, CRGB(120, 60, 0), CRGB::Black, fonts::FULL_3X5);
+    }
+
+    drawRadar(now, mainIdx, mainColor);
+    drawAlertRow(now, mainIdx);
+
+    // Données anciennes : petit pixel gris qui clignote dans le coin
+    if (stale && (millis() / 500) % 2 == 0) setPixel(MATRIX_W - 1, 0, CRGB(40, 40, 40));
+}
+
+// Atténue la matrice la nuit (sans toucher au réglage de luminosité de l'interface)
+void applyNightDimming(time_t now) {
+    struct tm t;
+    localtime_r(&now, &t);
+    if (t.tm_hour >= NIGHT_START_HOUR || t.tm_hour < NIGHT_END_HOUR) {
+        nscale8(leds, NUM_LEDS, NIGHT_SCALE);
+    }
 }
 
 void update(uint32_t frame) {
@@ -323,13 +470,15 @@ void update(uint32_t frame) {
         }
     }
 
+    const time_t now = time(nullptr);
+
     // Premier fetch dès que l'heure est calée, puis toutes les 120 s. Après une
-    // erreur : recul progressif. Dès que le train affiché est parti, on rafraîchit
-    // sans attendre (mais pas plus d'une requête toutes les 20 s).
+    // erreur : recul progressif. Dès que le premier train de la liste est parti,
+    // on rafraîchit sans attendre (mais pas plus d'une requête toutes les 20 s).
     uint32_t intervalle = POLL_INTERVAL_MS;
-    if (errCode != ERR_NONE) {
+    if (errCode != ERR_NONE && !isEmptyCode(errCode)) {
         intervalle = min(POLL_INTERVAL_MS, RETRY_STEP_MS * (uint32_t)max<uint8_t>(echecsConsecutifs, 1));
-    } else if (nextDeparture > 0 && time(nullptr) >= nextDeparture) {
+    } else if (trainCount > 0 && trains[0].dep <= now) {
         intervalle = MIN_REFETCH_MS;
     }
     if (!initialFetchDone || (nowMs - lastPollMs >= intervalle)) {
@@ -337,39 +486,23 @@ void update(uint32_t frame) {
         refreshRerE();
     }
 
-    if (errCode != ERR_NONE) {
+    const uint32_t age = lastOkMs ? (nowMs - lastOkMs) : 0xFFFFFFFFUL;
+    const bool realError = errCode != ERR_NONE && !isEmptyCode(errCode);
+
+    if (realError && age > STALE_MAX_MS) {
+        // Pas de données récentes et la panne dure : on affiche le code d'erreur
         drawError(errCode, frame);
-    } else if (nextDeparture <= 0) {
-        text::drawString("--", 1, 2, CRGB::Orange, CRGB::Black, fonts::FULL_3X5);
     } else {
-        // Heure locale du prochain départ, affichée sur 2 lignes : HH puis MM
-        struct tm dep;
-        localtime_r(&nextDeparture, &dep);
-        char hh[4], mm[4];
-        snprintf(hh, sizeof(hh), "%02d", dep.tm_hour);
-        snprintf(mm, sizeof(mm), "%02d", dep.tm_min);
-
-        // Couleur selon l'imminence du départ (rouge <= 2 min, orange <= 5 min)
-        const long diffMin = (long)difftime(nextDeparture, time(nullptr)) / 60;
-        CRGB fg = CRGB::Aqua;
-        if (diffMin <= 2) {
-            fg = CRGB::Red;
-        } else if (diffMin <= 5) {
-            fg = CRGB::Orange;
-        }
-
-        text::drawString(hh, 1, 0, fg, CRGB::Black, fonts::BIG_DIGITS_3X5);
-        text::drawString(mm, 1, 5, fg, CRGB::Black, fonts::BIG_DIGITS_3X5);
+        // Tableau de bord ; si l'erreur est récente, on garde les anciens
+        // horaires (qui continuent de défiler) avec le pixel "périmé"
+        drawDashboard(now, realError || (lastOkMs != 0 && age > STALE_WARN_MS));
     }
 
+    applyNightDimming(now);
     FastLED.show();
 }
 
-
-
-}
-
-
+}  // namespace
 
 const Animation effects::rerE = {
     "rer-e",            // identifiant (sauvegarde des réglages)
