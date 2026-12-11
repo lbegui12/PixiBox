@@ -36,9 +36,24 @@ int envoyer(WOLFSSL*, char* donnees, int taille, void* ctx) {
     return n > 0 ? n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
 }
 
+// Résout `hote` en adresses IPv4 (max `maxi`). `code` reçoit le code de getaddrinfo.
+int resoudreIPv4(const char* hote, IPAddress* sortie, int maxi, int& code) {
+    struct addrinfo indice = {};
+    indice.ai_family = AF_INET;
+    indice.ai_socktype = SOCK_STREAM;
+    struct addrinfo* liste = nullptr;
+    code = getaddrinfo(hote, nullptr, &indice, &liste);
+    int nb = 0;
+    for (struct addrinfo* a = liste; a && nb < maxi; a = a->ai_next) {
+        sortie[nb++] = IPAddress(reinterpret_cast<struct sockaddr_in*>(a->ai_addr)->sin_addr.s_addr);
+    }
+    if (liste) freeaddrinfo(liste);
+    return nb;
+}
+
 }  // namespace
 
-bool Tls13::ouvrir(const char* hote, uint16_t port) {
+bool Tls13::ouvrir(const char* hote, uint16_t port, const char* ipSecours) {
     fermer();
     echec = AUCUN;
 
@@ -54,31 +69,37 @@ bool Tls13::ouvrir(const char* hote, uint16_t port) {
         wolfSSL_SetIOSend(contexte, envoyer);
     }
 
-    // Résolution DNS en IPv4 uniquement : le serveur (Cloudflare) a des adresses
-    // IPv6 que la box n'achemine pas forcément, et on veut pouvoir distinguer
-    // "DNS en panne" de "connexion refusée".
+    // Résolution DNS en IPv4 uniquement (le serveur Cloudflare a aussi des
+    // adresses IPv6 que la box n'achemine pas forcément).
     IPAddress adresses[4];
-    int nb = 0;
-    {
-        struct addrinfo indice = {};
-        indice.ai_family = AF_INET;
-        indice.ai_socktype = SOCK_STREAM;
-        struct addrinfo* liste = nullptr;
-        const int r = getaddrinfo(hote, nullptr, &indice, &liste);
-        for (struct addrinfo* a = liste; a && nb < 4; a = a->ai_next) {
-            adresses[nb++] = IPAddress(reinterpret_cast<struct sockaddr_in*>(a->ai_addr)->sin_addr.s_addr);
-        }
-        if (liste) freeaddrinfo(liste);
-        if (r != 0 || nb == 0) {
-            Log.printf("[TLS] %s : résolution DNS impossible (code %d, serveur DNS %s, WiFi %d)\n",
-                          hote, r, WiFi.dnsIP().toString().c_str(), (int)WiFi.status());
-            // Repli sur la dernière adresse qui a fonctionné
-            if (derniereAdresse != IPAddress(0, 0, 0, 0)) {
-                adresses[nb++] = derniereAdresse;
-            } else {
-                echec = DNS;
-                return false;
-            }
+    int codeDns = 0;
+    int nb = resoudreIPv4(hote, adresses, 4, codeDns);
+
+    if (nb == 0) {
+        // La box annonce parfois un serveur DNS en IPv6 (code 202 = EAI_FAIL) :
+        // on force des serveurs IPv4 (la box elle-même, puis Cloudflare) et on réessaie.
+        Log.printf("[TLS] %s : résolution DNS impossible (code %d, serveur DNS %s)\n", hote, codeDns,
+                   WiFi.dnsIP().toString().c_str());
+        WiFi.setDNS(WiFi.gatewayIP(), IPAddress(1, 1, 1, 1));
+        Log.printf("[TLS] serveurs DNS IPv4 forcés : %s, 1.1.1.1\n", WiFi.gatewayIP().toString().c_str());
+        delay(300);
+        nb = resoudreIPv4(hote, adresses, 4, codeDns);
+    }
+
+    if (nb == 0) {
+        // Dernier recours : dernière adresse qui a répondu, sinon l'adresse de secours
+        // fournie par l'appelant (le serveur est choisi par SNI, l'IP exacte importe peu).
+        IPAddress secours;
+        if (derniereAdresse != IPAddress(0, 0, 0, 0)) {
+            adresses[nb++] = derniereAdresse;
+            Log.printf("[TLS] repli sur la dernière adresse connue : %s\n", derniereAdresse.toString().c_str());
+        } else if (ipSecours && secours.fromString(ipSecours)) {
+            adresses[nb++] = secours;
+            Log.printf("[TLS] repli sur l'adresse de secours : %s\n", ipSecours);
+        } else {
+            echec = DNS;
+            return false;
+
         }
     }
 
